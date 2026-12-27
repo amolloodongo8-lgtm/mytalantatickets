@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Kenya Select XI vs Harambee Stars Legends · MyTalantaTickets</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{
+    --bg:#0F1710; --surface:#162019; --surface2:#1C291F;
+    --ink:#F2F3EE; --ink-dim:#B9C2B6; --line:#2B3A2E;
+    --accent:#E8B84B; --accent-deep:#B9862A;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0; background:var(--bg); color:var(--ink); font-family:Georgia, serif; line-height:1.5;}
+  .wrap{max-width:1040px; margin:0 auto; padding:0 24px;}
+  header{position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line);}
+  .nav{display:flex; align-items:center; justify-content:space-between; padding:16px 24px; max-width:1040px; margin:0 auto;}
+  .brand{font-size:18px; font-weight:700;} .brand span{color:var(--accent);}
+  .btn{display:inline-block; background:var(--accent); color:#1B1405; font-weight:700; padding:10px 18px; border-radius:3px; border:none; cursor:pointer; font-family:inherit; font-size:14.5px;}
+  .btn:hover{background:var(--accent-deep); color:#fff;}
+  .btn.ghost{background:transparent; border:1px solid var(--line); color:var(--ink);}
+  section{padding:40px 0; border-bottom:1px solid var(--line);}
+  h1{font-size:30px; margin:0 0 6px;}
+  h2{font-size:22px; margin:0 0 16px;}
+  .seat-grid{display:grid; grid-template-columns:repeat(auto-fill, minmax(56px,1fr)); gap:8px; max-width:600px;}
+  .seat{padding:10px 4px; text-align:center; border-radius:4px; border:1px solid var(--line); background:var(--surface); cursor:pointer; font-size:13px;}
+  .seat.sold{opacity:.35; cursor:not-allowed; text-decoration:line-through;}
+  .seat.selected{background:var(--accent); color:#1B1405; border-color:var(--accent);}
+  .section-block{margin-bottom:28px;}
+  .section-block h3{font-size:15px; color:var(--ink-dim); margin:0 0 10px; text-transform:none;}
+  .modal-backdrop{display:none; position:fixed; inset:0; background:rgba(0,0,0,.6); align-items:center; justify-content:center; z-index:20;}
+  .modal-backdrop.open{display:flex;}
+  .modal{background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:28px; width:360px; max-width:92vw;}
+  .modal h3{margin:0 0 16px;}
+  .modal input, .modal select{width:100%; padding:10px; margin-bottom:10px; background:var(--surface2); border:1px solid var(--line); color:var(--ink); border-radius:4px; font-family:inherit;}
+  .modal .row{display:flex; gap:10px; justify-content:flex-end; margin-top:12px;}
+  .msg{font-size:14px; margin-top:10px; color:var(--ink-dim);}
+  .msg.error{color:#E8785A;}
+  .msg.ok{color:#8FD17A;}
+  .pill{font-size:12px; color:var(--ink-dim); margin-left:8px;}
+  #authArea{display:flex; align-items:center; gap:10px; font-size:14px; color:var(--ink-dim);}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="nav">
+    <div class="brand">MyTalanta<span>Tickets</span></div>
+    <div id="authArea"></div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h1>Kenya Select XI vs Harambee Stars Legends</h1>
+    <p>Sat 24 Jan 2027 · Kick-off 4:00 PM · Uhuru Gardens Stadium, Nairobi</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Pick your seat</h2>
+    <div id="seatGrid"></div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>My bookings</h2>
+    <div id="bookingsList" style="color:var(--ink-dim); font-size:14.5px;">Log in to see your bookings.</div>
+  </div>
+</section>
+
+<!-- Auth modal -->
+<div class="modal-backdrop" id="authModal">
+  <div class="modal">
+    <h3 id="authTitle">Log in</h3>
+    <input id="authName" placeholder="Full name" style="display:none;">
+    <input id="authEmail" placeholder="Email" type="email">
+    <input id="authPhone" placeholder="Phone (e.g. 2547XXXXXXXX)" style="display:none;">
+    <input id="authPassword" placeholder="Password" type="password">
+    <div class="row">
+      <button class="btn ghost" onclick="toggleAuthMode()">Need an account?</button>
+      <button class="btn" onclick="submitAuth()">Log in</button>
+    </div>
+    <div class="msg" id="authMsg"></div>
+    <div class="row"><button class="btn ghost" onclick="closeModal('authModal')">Close</button></div>
+  </div>
+</div>
+
+<!-- Checkout modal -->
+<div class="modal-backdrop" id="checkoutModal">
+  <div class="modal">
+    <h3>Checkout — <span id="checkoutSeatLabel"></span></h3>
+    <p style="margin:0 0 12px; color:var(--ink-dim);">Total: KSh <span id="checkoutPrice"></span></p>
+    <select id="paymentMethod" onchange="togglePaymentFields()">
+      <option value="mpesa">M-Pesa</option>
+      <option value="card">Card</option>
+    </select>
+    <input id="mpesaPhone" placeholder="M-Pesa phone (2547XXXXXXXX)">
+    <div class="row">
+      <button class="btn ghost" onclick="closeModal('checkoutModal')">Cancel</button>
+      <button class="btn" onclick="submitCheckout()">Pay now</button>
+    </div>
+    <div class="msg" id="checkoutMsg"></div>
+  </div>
+</div>
+
+<script>
+let currentUser = null;
+let selectedSeat = null;
+let authMode = 'login';
+
+async function api(path, opts) {
+  const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+
+function openModal(id){ document.getElementById(id).classList.add('open'); }
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+
+function renderAuthArea(){
+  const el = document.getElementById('authArea');
+  if (currentUser) {
+    el.innerHTML = `Hi, ${currentUser.name} · <button class="btn ghost" onclick="logout()">Log out</button>`;
+  } else {
+    el.innerHTML = `<button class="btn ghost" onclick="openModal('authModal')">Log in / Sign up</button>`;
+  }
+}
+
+function toggleAuthMode(){
+  authMode = authMode === 'login' ? 'signup' : 'login';
+  document.getElementById('authTitle').textContent = authMode === 'login' ? 'Log in' : 'Create an account';
+  document.getElementById('authName').style.display = authMode === 'signup' ? 'block' : 'none';
+  document.getElementById('authPhone').style.display = authMode === 'signup' ? 'block' : 'none';
+  document.querySelector('#authModal .btn:not(.ghost)').textContent = authMode === 'login' ? 'Log in' : 'Sign up';
+}
+
+async function submitAuth(){
+  const email = document.getElementById('authEmail').value;
+  const password = document.getElementById('authPassword').value;
+  const name = document.getElementById('authName').value;
+  const phone = document.getElementById('authPhone').value;
+  const msg = document.getElementById('authMsg');
+  try {
+    const data = authMode === 'login'
+      ? await api('/api/login', { method:'POST', body: JSON.stringify({ email, password }) })
+      : await api('/api/register', { method:'POST', body: JSON.stringify({ name, email, phone, password }) });
+    currentUser = data;
+    renderAuthArea();
+    closeModal('authModal');
+    loadBookings();
+  } catch (e) {
+    msg.textContent = e.message; msg.className = 'msg error';
+  }
+}
+
+async function logout(){
+  await api('/api/logout', { method:'POST' });
+  currentUser = null;
+  renderAuthArea();
+  document.getElementById('bookingsList').textContent = 'Log in to see your bookings.';
+}
+
+async function loadMe(){
+  const data = await api('/api/me');
+  currentUser = data.user;
+  renderAuthArea();
+  if (currentUser) loadBookings();
+}
+
+async function loadSeats(){
+  const { seats } = await api('/api/seats');
+  const grid = document.getElementById('seatGrid');
+  const sections = { standard: 'Standard — KSh 1,000', reserved: 'Reserved — KSh 2,800', legends_box: 'Legends Box — KSh 15,000' };
+  grid.innerHTML = '';
+  for (const key of Object.keys(sections)) {
+    const seatsInSection = seats.filter(s => s.section === key);
+    const block = document.createElement('div');
+    block.className = 'section-block';
+    block.innerHTML = `<h3>${sections[key]}</h3><div class="seat-grid" id="grid-${key}"></div>`;
+    grid.appendChild(block);
+    const inner = block.querySelector('.seat-grid');
+    seatsInSection.forEach(s => {
+      const btn = document.createElement('div');
+      btn.className = 'seat' + (s.status === 'sold' ? ' sold' : '');
+      btn.textContent = s.label;
+      btn.onclick = () => s.status !== 'sold' && selectSeat(s);
+      inner.appendChild(btn);
+    });
+  }
+}
+
+function selectSeat(seat){
+  if (!currentUser) { openModal('authModal'); return; }
+  selectedSeat = seat;
+  document.getElementById('checkoutSeatLabel').textContent = seat.label;
+  document.getElementById('checkoutPrice').textContent = seat.price_ksh.toLocaleString();
+  togglePaymentFields();
+  openModal('checkoutModal');
+}
+
+function togglePaymentFields(){
+  const method = document.getElementById('paymentMethod').value;
+  document.getElementById('mpesaPhone').style.display = method === 'mpesa' ? 'block' : 'none';
+}
+
+async function submitCheckout(){
+  const method = document.getElementById('paymentMethod').value;
+  const phone = document.getElementById('mpesaPhone').value;
+  const msg = document.getElementById('checkoutMsg');
+  try {
+    const data = await api('/api/checkout', { method:'POST', body: JSON.stringify({ seatId: selectedSeat.id, method, phone }) });
+    if (data.mode === 'test') {
+      msg.className = 'msg ok';
+      msg.textContent = 'Test mode: payment marked as paid instantly. Your ticket is confirmed.';
+    } else {
+      msg.className = 'msg ok';
+      msg.textContent = data.message || 'Payment started — follow the prompt to complete it.';
+    }
+    loadSeats();
+    loadBookings();
+  } catch (e) {
+    msg.textContent = e.message; msg.className = 'msg error';
+  }
+}
+
+async function loadBookings(){
+  const { bookings } = await api('/api/my-bookings');
+  const el = document.getElementById('bookingsList');
+  if (!bookings.length) { el.textContent = 'No bookings yet.'; return; }
+  el.innerHTML = bookings.map(b =>
+    `${b.section} ${b.label} — KSh ${b.price_ksh.toLocaleString()} — ${b.payment_method || '—'} — <strong>${b.payment_status}</strong>`
+  ).join('<br>');
+}
+
+loadMe();
+loadSeats();
+</script>
+</body>
+</html>
