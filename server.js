@@ -10,59 +10,38 @@ require('dotenv').config();
 const express = require('express');
 const session = require('express-session');
 const bcrypt = require('bcryptjs');
-const Database = require('better-sqlite3');
 const axios = require('axios');
 const path = require('path');
+const fs = require('fs');
 
 const app = express();
-const db = new Database('tickets.db');
-
 const PORT = process.env.PORT || 3000;
 const TEST_MODE = !process.env.MPESA_CONSUMER_KEY && !process.env.STRIPE_SECRET_KEY;
 
-// ---------- DB setup ----------
-db.exec(`
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  email TEXT UNIQUE NOT NULL,
-  phone TEXT,
-  password_hash TEXT NOT NULL,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
+// ---------- Simple JSON-file "database" ----------
+// No native build step required (unlike better-sqlite3), so this deploys
+// cleanly on any host. Good for a demo/project; swap for a real DB later if needed.
+const DB_FILE = path.join(__dirname, 'db.json');
 
-CREATE TABLE IF NOT EXISTS seats (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  section TEXT NOT NULL,       -- 'standard' | 'reserved' | 'legends_box'
-  label TEXT NOT NULL,         -- e.g. 'A12'
-  price_ksh INTEGER NOT NULL,
-  status TEXT DEFAULT 'available'  -- 'available' | 'held' | 'sold'
-);
-
-CREATE TABLE IF NOT EXISTS bookings (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  seat_id INTEGER NOT NULL,
-  payment_method TEXT,         -- 'mpesa' | 'card'
-  payment_status TEXT DEFAULT 'pending', -- 'pending' | 'paid' | 'failed'
-  payment_ref TEXT,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (user_id) REFERENCES users(id),
-  FOREIGN KEY (seat_id) REFERENCES seats(id)
-);
-`);
-
-// Seed seats once
-const seatCount = db.prepare('SELECT COUNT(*) AS c FROM seats').get().c;
-if (seatCount === 0) {
-  const insert = db.prepare('INSERT INTO seats (section, label, price_ksh) VALUES (?, ?, ?)');
-  const seedMany = db.transaction(() => {
-    for (let i = 1; i <= 40; i++) insert.run('standard', 'S' + i, 1000);
-    for (let i = 1; i <= 20; i++) insert.run('reserved', 'R' + i, 2800);
-    for (let i = 1; i <= 5; i++) insert.run('legends_box', 'L' + i, 15000);
-  });
-  seedMany();
+function loadDB() {
+  if (!fs.existsSync(DB_FILE)) {
+    const seats = [];
+    let id = 1;
+    for (let i = 1; i <= 40; i++) seats.push({ id: id++, section: 'standard', label: 'S' + i, price_ksh: 1000, status: 'available' });
+    for (let i = 1; i <= 20; i++) seats.push({ id: id++, section: 'reserved', label: 'R' + i, price_ksh: 2800, status: 'available' });
+    for (let i = 1; i <= 5; i++) seats.push({ id: id++, section: 'legends_box', label: 'L' + i, price_ksh: 15000, status: 'available' });
+    const initial = { users: [], seats, bookings: [], nextUserId: 1, nextBookingId: 1 };
+    fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2));
+    return initial;
+  }
+  return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
 }
+
+function saveDB(data) {
+  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+}
+
+let db = loadDB();
 
 // ---------- Middleware ----------
 app.use(express.json());
@@ -84,20 +63,21 @@ app.post('/api/register', (req, res) => {
   const { name, email, phone, password } = req.body;
   if (!name || !email || !password) return res.status(400).json({ error: 'Name, email and password are required.' });
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = db.users.find(u => u.email === email);
   if (existing) return res.status(409).json({ error: 'An account with that email already exists.' });
 
   const hash = bcrypt.hashSync(password, 10);
-  const result = db.prepare('INSERT INTO users (name, email, phone, password_hash) VALUES (?, ?, ?, ?)')
-    .run(name, email, phone || null, hash);
+  const user = { id: db.nextUserId++, name, email, phone: phone || null, password_hash: hash };
+  db.users.push(user);
+  saveDB(db);
 
-  req.session.userId = result.lastInsertRowid;
-  res.json({ id: result.lastInsertRowid, name, email });
+  req.session.userId = user.id;
+  res.json({ id: user.id, name, email });
 });
 
 app.post('/api/login', (req, res) => {
   const { email, password } = req.body;
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const user = db.users.find(u => u.email === email);
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Incorrect email or password.' });
   }
@@ -111,22 +91,22 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', (req, res) => {
   if (!req.session.userId) return res.json({ user: null });
-  const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(req.session.userId);
-  res.json({ user });
+  const user = db.users.find(u => u.id === req.session.userId);
+  res.json({ user: user ? { id: user.id, name: user.name, email: user.email } : null });
 });
 
 // ---------- Seats ----------
 app.get('/api/seats', (req, res) => {
-  const seats = db.prepare('SELECT * FROM seats ORDER BY section, id').all();
-  res.json({ seats });
+  res.json({ seats: db.seats });
 });
 
 // Hold a seat (reserve for checkout, 10-minute hold in a real build — kept simple here)
 app.post('/api/seats/:id/hold', requireLogin, (req, res) => {
-  const seat = db.prepare('SELECT * FROM seats WHERE id = ?').get(req.params.id);
+  const seat = db.seats.find(s => s.id === Number(req.params.id));
   if (!seat) return res.status(404).json({ error: 'Seat not found.' });
   if (seat.status !== 'available') return res.status(409).json({ error: 'That seat is no longer available.' });
-  db.prepare("UPDATE seats SET status = 'held' WHERE id = ?").run(seat.id);
+  seat.status = 'held';
+  saveDB(db);
   res.json({ ok: true });
 });
 
@@ -134,26 +114,28 @@ app.post('/api/seats/:id/hold', requireLogin, (req, res) => {
 // Kick off a booking + payment. method: 'mpesa' | 'card'
 app.post('/api/checkout', requireLogin, async (req, res) => {
   const { seatId, method, phone } = req.body; // phone required for M-Pesa STK push
-  const seat = db.prepare('SELECT * FROM seats WHERE id = ?').get(seatId);
+  const seat = db.seats.find(s => s.id === Number(seatId));
   if (!seat || seat.status === 'sold') return res.status(409).json({ error: 'Seat unavailable.' });
 
-  const booking = db.prepare(
-    'INSERT INTO bookings (user_id, seat_id, payment_method, payment_status) VALUES (?, ?, ?, ?)'
-  ).run(req.session.userId, seat.id, method, 'pending');
-  const bookingId = booking.lastInsertRowid;
+  const bookingId = db.nextBookingId++;
+  const booking = { id: bookingId, user_id: req.session.userId, seat_id: seat.id, payment_method: method, payment_status: 'pending', payment_ref: null, created_at: new Date().toISOString() };
+  db.bookings.push(booking);
+  saveDB(db);
 
   if (TEST_MODE) {
     // No real credentials configured — simulate instant success so the flow is fully testable.
-    db.prepare("UPDATE bookings SET payment_status = 'paid', payment_ref = ? WHERE id = ?")
-      .run('TEST-' + bookingId, bookingId);
-    db.prepare("UPDATE seats SET status = 'sold' WHERE id = ?").run(seat.id);
+    booking.payment_status = 'paid';
+    booking.payment_ref = 'TEST-' + bookingId;
+    seat.status = 'sold';
+    saveDB(db);
     return res.json({ bookingId, status: 'paid', mode: 'test' });
   }
 
   try {
     if (method === 'mpesa') {
       const ref = await initiateMpesaSTKPush({ phone, amount: seat.price_ksh, bookingId });
-      db.prepare("UPDATE bookings SET payment_ref = ? WHERE id = ?").run(ref, bookingId);
+      booking.payment_ref = ref;
+      saveDB(db);
       return res.json({ bookingId, status: 'pending', message: 'Check your phone to complete the M-Pesa payment.' });
     } else if (method === 'card') {
       const clientSecret = await createStripePaymentIntent({ amount: seat.price_ksh, bookingId });
@@ -161,7 +143,8 @@ app.post('/api/checkout', requireLogin, async (req, res) => {
     }
     return res.status(400).json({ error: 'Unknown payment method.' });
   } catch (err) {
-    db.prepare("UPDATE bookings SET payment_status = 'failed' WHERE id = ?").run(bookingId);
+    booking.payment_status = 'failed';
+    saveDB(db);
     return res.status(500).json({ error: 'Payment could not be started: ' + err.message });
   }
 });
@@ -200,12 +183,14 @@ async function createStripePaymentIntent({ amount, bookingId }) {
 
 // ---------- My tickets ----------
 app.get('/api/my-bookings', requireLogin, (req, res) => {
-  const rows = db.prepare(`
-    SELECT b.id, b.payment_status, b.payment_method, s.section, s.label, s.price_ksh
-    FROM bookings b JOIN seats s ON s.id = b.seat_id
-    WHERE b.user_id = ?
-    ORDER BY b.created_at DESC
-  `).all(req.session.userId);
+  const rows = db.bookings
+    .filter(b => b.user_id === req.session.userId)
+    .slice()
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .map(b => {
+      const seat = db.seats.find(s => s.id === b.seat_id) || {};
+      return { id: b.id, payment_status: b.payment_status, payment_method: b.payment_method, section: seat.section, label: seat.label, price_ksh: seat.price_ksh };
+    });
   res.json({ bookings: rows });
 });
 
